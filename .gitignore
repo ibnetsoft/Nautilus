@@ -1,0 +1,46 @@
+# Dependencies
+node_modules/
+.next/
+
+# Environment variables
+.env
+.env.local
+
+# Build outputs
+dist/
+build/
+
+# Logs
+logs/
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+
+# Temporary files
+*.tmp
+*.temp
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Executables
+*.exe
+*.msi
+
+# Large data files
+*.tar.gz
+backend-files.tar.gz
+
+# MetaTrader files
+*.ex5
+*.mqh
+
+# Claude local settings
+.claude/settings.local.json

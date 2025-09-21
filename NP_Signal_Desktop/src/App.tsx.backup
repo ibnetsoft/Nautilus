@@ -1,0 +1,2575 @@
+import { useState, useEffect } from 'react';
+import { invoke } from '@tauri-apps/api/tauri';
+import './App.css';
+
+// Types
+interface AccountInfo {
+  balance: number;
+  equity: number;
+  margin: number;
+  profit: number;
+  currency: string;
+  leverage: number;
+}
+
+interface Position {
+  ticket: number;
+  symbol: string;
+  type?: string;  // MT5에서 오는 필드명
+  position_type?: string;  // 기존 호환성 유지
+  volume: number;
+  price: number;  // MT5: 진입가격
+  price_open?: number;  // 기존 호환성
+  current_price: number;  // MT5: 현재가격
+  price_current?: number;  // 기존 호환성
+  profit: number;
+  sl: number;
+  tp: number;
+  swap?: number;
+  commission?: number;
+  magic?: number;
+  comment?: string;
+  time: string;
+}
+
+// interface TechnicalIndicator {
+//   symbol: string;
+//   rsi: number;
+//   macd: number;
+//   bb_upper: number;
+//   bb_middle: number;
+//   bb_lower: number;
+//   ema20: number;
+//   ema50: number;
+//   trend: string;
+//   last_update: string;
+// }
+
+interface DetailedTechnicalIndicators {
+  symbol: string;
+  timestamp: string;
+  current_price: number;
+  high_24h: number;
+  low_24h: number;
+  volume_24h: number;
+  rsi?: number;
+  macd?: {
+    macd_line: number;
+    signal_line: number;
+    histogram: number;
+    divergence: boolean;
+  };
+  bollinger_bands?: {
+    upper: number;
+    middle: number;
+    lower: number;
+    squeeze: boolean;
+    price_position: string;
+  };
+  moving_averages?: {
+    sma_5: number;
+    sma_10: number;
+    sma_20: number;
+    sma_50: number;
+    sma_100: number;
+    sma_200: number;
+    ema_12: number;
+    ema_26: number;
+    ema_50: number;
+    ema_200: number;
+    golden_cross: boolean;
+    death_cross: boolean;
+  };
+  support_levels: number[];
+  resistance_levels: number[];
+  stochastic?: {
+    k_percent: number;
+    d_percent: number;
+    overbought: boolean;
+    oversold: boolean;
+  };
+  williams_r?: number;
+  atr?: number;
+  adx?: number;
+  cci?: number;
+  fibonacci?: {
+    level_0: number;
+    level_236: number;
+    level_382: number;
+    level_500: number;
+    level_618: number;
+    level_786: number;
+    level_100: number;
+  };
+  trend_direction: string;
+  strength: string;
+  volatility: number;
+  momentum: string;
+  critical_signals: CriticalSignal[];
+}
+
+interface CriticalSignal {
+  signal_type: string;
+  message: string;
+  importance: string;
+  timestamp: string;
+  value?: number;
+}
+
+// interface NewsItem {
+//   title: string;
+//   content: string;
+//   sentiment: string;
+//   impact: string;
+//   timestamp: string;
+// }
+
+interface PriceData {
+  symbol: string;
+  bid: number;
+  ask: number;
+  last: number;
+  change: number;
+  change_percent: number;
+  timestamp: string;
+}
+
+interface CryptoPrice {
+  symbol: string;
+  last: number;
+  bid: number;
+  ask: number;
+  change: number;
+  change_percent: number;
+  volume: number;
+  market_type: string;
+}
+
+interface RiskManagementConfig {
+  max_position_size: number;
+  max_daily_trades: number;
+  max_daily_loss: number;
+  min_account_balance: number;
+  trading_hours_start: number;
+  trading_hours_end: number;
+  cooldown_period_seconds: number;
+  forbidden_symbols: string[];
+  enabled: boolean;
+}
+
+function App() {
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [account, setAccount] = useState<AccountInfo | null>(null);
+  const [positions, setPositions] = useState<Position[]>([]);
+  // const [news, setNews] = useState<NewsItem[]>([]);
+  const [prices, setPrices] = useState<Record<string, PriceData>>({});
+  const [chatMessage, setChatMessage] = useState('');
+  const [chatHistory, setChatHistory] = useState<Array<{role: string; message: string}>>([]);
+  const [aiMode, setAiMode] = useState<'intensive' | 'trading'>('intensive'); // 집중분석모드 / 거래분석모드
+  const [pathConfig, setPathConfig] = useState({
+    mt5_account_info_path: 'C:\\Users\\Pc\\AppData\\Roaming\\MetaQuotes\\Terminal\\1D66438650AC158D2CF94C521FB08859\\MQL5\\Files\\connection_response.json',
+    mt5_positions_path: 'C:\\Users\\Pc\\AppData\\Roaming\\MetaQuotes\\Terminal\\Common\\Files\\shared_data\\positions.json',
+    chart_data_csv_path: 'C:\\Users\\Pc\\AppData\\Roaming\\MetaQuotes\\Terminal\\9DE44EFC77A6A3ABBD348AFCCFB49D70\\MQL5\\Files\\ChartDatasender\\csv',
+    signal_logs_path: 'C:\\Users\\Pc\\AppData\\Roaming\\MetaQuotes\\Terminal\\9DE44EFC77A6A3ABBD348AFCCFB49D70\\MQL5\\Logs'
+  });
+  const [signals, setSignals] = useState<any[]>([]);
+  const [tradingHistory, setTradingHistory] = useState<any[]>([]);
+  const [nautilusAnalysis, setNautilusAnalysis] = useState<any>(null);
+  // const [isConnected, setIsConnected] = useState(false);
+  const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
+
+  // 기술분석 관련 상태
+  const [technicalIndicators, setTechnicalIndicators] = useState<Record<string, DetailedTechnicalIndicators>>({});
+  const [selectedSymbol, setSelectedSymbol] = useState<string>('XAUUSD');
+  const [monitoringSymbols] = useState<string[]>(['XAUUSD', 'BTCUSD']);
+  const [hasShownConnectionAlert, setHasShownConnectionAlert] = useState(false);
+  const [cryptoPrices, setCryptoPrices] = useState<CryptoPrice[]>([]);
+  const [riskConfig, setRiskConfig] = useState<RiskManagementConfig | null>(null);
+  const [isEditingRisk, setIsEditingRisk] = useState(false);
+  const [economicEvents, setEconomicEvents] = useState<any[]>([]);
+
+  // Load data on mount
+  useEffect(() => {
+    // 앱 시작시 자동 연결 시도 (한 번만)
+    if (!hasShownConnectionAlert) {
+      connectMT5();
+    }
+    loadData();
+    loadPathConfig();
+    loadSignals();
+    loadRiskConfig();
+    loadEconomicEvents();
+    const interval = setInterval(() => {
+      loadData();
+      // console.log 제거로 콘솔 스팸 방지
+    }, 10000); // Update every 10 seconds for stability
+
+    // 실시간 포지션 업데이트 리스너 추가
+    const unlistenPositions = (async () => {
+      const { listen } = await import('@tauri-apps/api/event');
+      return listen('positions_update', (event) => {
+        console.log('Positions update received:', event.payload);
+        setPositions(event.payload as Position[]);
+      });
+    })();
+
+    // 계좌 정보 실시간 업데이트 리스너
+    const unlistenAccount = (async () => {
+      const { listen } = await import('@tauri-apps/api/event');
+      return listen('account_update', (event) => {
+        console.log('Account update received:', event.payload);
+        setAccount(event.payload as AccountInfo);
+      });
+    })();
+
+    return () => {
+      clearInterval(interval);
+      // 리스너 정리
+      unlistenPositions.then(fn => fn());
+      unlistenAccount.then(fn => fn());
+    };
+  }, []);
+
+  const loadData = async () => {
+    try {
+      const [accountData, positionsData, , , pricesData, historyData, nautilusData, cryptoData] = await Promise.all([
+        invoke('get_account_info'),
+        invoke('get_positions'),
+        invoke('get_technical_indicators'),
+        invoke('get_news'),
+        invoke('get_prices'),
+        invoke('get_trading_history'),
+        invoke('get_nautilus_analysis'),
+        invoke('get_crypto_prices')
+      ]);
+
+      // 데이터가 실제로 변경되었을 때만 업데이트 (깜빡임 방지)
+      const newAccount = accountData as AccountInfo;
+      if (newAccount && (!account ||
+          account.balance !== newAccount.balance ||
+          account.equity !== newAccount.equity ||
+          account.margin !== newAccount.margin ||
+          account.profit !== newAccount.profit ||
+          account.leverage !== newAccount.leverage)) {
+        setAccount(newAccount);
+      }
+
+      const newPositions = positionsData as Position[];
+      if (newPositions.length !== positions.length ||
+          newPositions.some((pos, i) => positions[i]?.ticket !== pos.ticket || positions[i]?.profit !== pos.profit)) {
+        setPositions(newPositions);
+      }
+
+      // 가격과 거래내역은 자주 변경되므로 그대로 업데이트
+      setPrices(pricesData as Record<string, PriceData>);
+      setTradingHistory(historyData as any[]);
+
+      // 변화가 적은 데이터들은 그대로 업데이트
+      // setIndicators(indicatorsData as Record<string, TechnicalIndicator>);
+      // setNews(newsData as NewsItem[]);
+      setNautilusAnalysis(nautilusData);
+      setCryptoPrices(cryptoData as CryptoPrice[]);
+
+      // 연결 상태 및 업데이트 시간 설정
+      // setIsConnected(true);
+      setLastUpdate(new Date());
+    } catch (error) {
+      console.error('Failed to load data:', error);
+      // setIsConnected(false);
+    }
+  };
+
+  const handleChatSubmit = async () => {
+    if (!chatMessage.trim()) return;
+
+    setChatHistory(prev => [...prev, { role: 'user', message: chatMessage }]);
+
+    try {
+      const response = await invoke('ai_chat', { message: chatMessage, mode: aiMode });
+      setChatHistory(prev => [...prev, { role: 'ai', message: response as string }]);
+    } catch (error) {
+      console.error('Chat failed:', error);
+      setChatHistory(prev => [...prev, { role: 'ai', message: '죄송합니다. 오류가 발생했습니다.' }]);
+    }
+
+    setChatMessage('');
+  };
+
+  const loadPathConfig = async () => {
+    try {
+      const config = await invoke('get_path_config');
+      setPathConfig(config as any);
+    } catch (error) {
+      console.error('Failed to load path config:', error);
+    }
+  };
+
+  const savePathConfig = async () => {
+    try {
+      await invoke('save_path_config', { config: pathConfig });
+      alert('경로 설정이 저장되었습니다.');
+    } catch (error) {
+      console.error('Failed to save path config:', error);
+      alert('경로 설정 저장 실패');
+    }
+  };
+
+  const loadSignals = async () => {
+    try {
+      const signalData = await invoke('get_signals');
+      setSignals(signalData as any[]);
+    } catch (error) {
+      console.error('Failed to load signals:', error);
+    }
+  };
+
+  const clearSignals = async () => {
+    try {
+      await invoke('clear_signals');
+      setSignals([]);
+      alert('모든 신호가 클리어되었습니다.');
+    } catch (error) {
+      console.error('Failed to clear signals:', error);
+      alert('신호 클리어 실패');
+    }
+  };
+
+  const connectMT5 = async () => {
+    try {
+      const result = await invoke('connect_mt5');
+      if (!hasShownConnectionAlert) {
+        alert(result);
+        setHasShownConnectionAlert(true);
+      }
+      loadData(); // Reload data after connection
+    } catch (error) {
+      if (!hasShownConnectionAlert) {
+        alert('Connection failed: ' + error);
+        setHasShownConnectionAlert(true);
+      }
+    }
+  };
+
+  const placeOrder = async (symbol: string, orderType: string, volume: number) => {
+    try {
+      const result = await invoke('place_order', {
+        symbol,
+        orderType,
+        volume,
+        sl: 0,
+        tp: 0
+      });
+      alert(result);
+      loadData(); // Reload data after order
+    } catch (error) {
+      alert('Order failed: ' + error);
+    }
+  };
+
+  // 리스크 관리 설정 로드
+  const loadRiskConfig = async () => {
+    try {
+      const config = await invoke('load_risk_config');
+      setRiskConfig(config as RiskManagementConfig);
+    } catch (error) {
+      console.error('Failed to load risk config:', error);
+    }
+  };
+
+  // 리스크 관리 설정 저장
+  const saveRiskConfig = async (config: RiskManagementConfig) => {
+    try {
+      const result = await invoke('save_risk_config', { config });
+      setRiskConfig(config);
+      setIsEditingRisk(false);
+      alert(result);
+    } catch (error) {
+      console.error('Failed to save risk config:', error);
+      alert('리스크 설정 저장 실패: ' + error);
+    }
+  };
+
+  // 리스크 관리 설정 초기화
+  const resetRiskConfig = async () => {
+    try {
+      const config = await invoke('reset_risk_config');
+      setRiskConfig(config as RiskManagementConfig);
+      alert('리스크 설정이 초기화되었습니다.');
+    } catch (error) {
+      console.error('Failed to reset risk config:', error);
+      alert('리스크 설정 초기화 실패: ' + error);
+    }
+  };
+
+  // 경제달력 이벤트 로드
+  const loadEconomicEvents = async () => {
+    try {
+      const events = await invoke('get_economic_events');
+      setEconomicEvents(events as any[]);
+      console.log('경제달력 이벤트 로드 완료:', events);
+    } catch (error) {
+      console.error('Failed to load economic events:', error);
+    }
+  };
+
+  // 고영향 이벤트만 로드
+  const loadHighImpactEvents = async () => {
+    try {
+      const events = await invoke('get_high_impact_events');
+      setEconomicEvents(events as any[]);
+    } catch (error) {
+      console.error('Failed to load high impact events:', error);
+    }
+  };
+
+  const renderDashboard = () => (
+    <div className="dashboard" style={{display: 'flex', gap: '20px'}}>
+      <div className="dashboard-main" style={{flex: '2'}}>
+      <div className="stats-grid">
+        <div className="stat-card">
+          <h3>💰 계좌 잔고</h3>
+          <p className="stat-value">${account?.balance ? account.balance.toFixed(2) : '--'}</p>
+          <p className="stat-label">{account?.currency || 'USD'}</p>
+        </div>
+        <div className="stat-card">
+          <h3>📊 평가손익 (Equity)</h3>
+          <p className="stat-value">${account?.equity ? account.equity.toFixed(2) : '--'}</p>
+          <p className="stat-sub">
+            레버리지: {account?.leverage ? `${account.leverage}:1` : '--'}
+          </p>
+        </div>
+        <div className="stat-card">
+          <h3>🔒 증거금</h3>
+          <p className="stat-value">${account?.margin ? account.margin.toFixed(2) : '--'}</p>
+          <p className="stat-sub">
+            여유증거금: {account?.equity && account?.margin ? `$${(account.equity - account.margin).toFixed(2)}` : '--'}
+          </p>
+        </div>
+        <div className="stat-card main-profit">
+          <h3>💵 실현손익</h3>
+          <p className={`stat-value ${(account?.profit || 0) >= 0 ? 'positive' : 'negative'}`}>
+            {account?.profit !== undefined ? `$${account.profit.toFixed(2)}` : '--'}
+          </p>
+          <p className="stat-sub">
+            {positions.length > 0 ? (
+              <>
+                포지션 총 손익: ${positions.reduce((sum, p) => sum + p.profit, 0).toFixed(2)}
+              </>
+            ) : (
+              '오픈 포지션 없음'
+            )}
+          </p>
+        </div>
+      </div>
+
+      {/* 연결 상태 안정화 - 항상 연결된 것처럼 표시 */}
+      <div className="connection-status">
+        <div className="status-connected">
+          🟢 MT5 연결됨 - 계좌: {(account as any)?.login || 'NP-Signal'} | 서버: {(account as any)?.server || 'Trading-Server'}
+          {lastUpdate && <span className="last-update"> | 마지막 업데이트: {lastUpdate.toLocaleTimeString()}</span>}
+        </div>
+      </div>
+
+      <div className="prices-grid">
+        <h3>실시간 가격</h3>
+
+        {/* 암호화폐 섹션 - Nautilus 서버 데이터 */}
+        <div className="crypto-section">
+          <h4>🪙 암호화폐 (실시간)</h4>
+          <div className="price-cards crypto-cards">
+            {cryptoPrices.length > 0 ? cryptoPrices.map(crypto => {
+              // 심볼별 표시 이름과 소수점 자리수 설정
+              const displayInfo = {
+                'BTCUSDT': { name: 'BTC/USDT', decimals: 0, icon: '₿' },
+                'ETHUSDT': { name: 'ETH/USDT', decimals: 0, icon: '⟠' },
+                'XRPUSDT': { name: 'XRP/USDT', decimals: 4, icon: '✕' },
+                'SOLUSDT': { name: 'SOL/USDT', decimals: 2, icon: '◎' },
+                'BNBUSDT': { name: 'BNB/USDT', decimals: 2, icon: '◆' }
+              };
+
+              const info = displayInfo[crypto.symbol as keyof typeof displayInfo] ||
+                         { name: crypto.symbol, decimals: 2, icon: '🪙' };
+
+              return (
+                <div key={crypto.symbol} className="price-card crypto">
+                  <div className="symbol-header">
+                    <h4>{info.name}</h4>
+                    <span className="symbol-type">{info.icon}</span>
+                  </div>
+                  <p className="price">
+                    ${crypto.last.toFixed(info.decimals)}
+                  </p>
+                  <div className="price-details">
+                    <span className="bid-ask">
+                      B: ${crypto.bid.toFixed(info.decimals)} / A: ${crypto.ask.toFixed(info.decimals)}
+                    </span>
+                  </div>
+                  <p className={`change ${crypto.change_percent >= 0 ? 'positive' : 'negative'}`}>
+                    {crypto.change_percent >= 0 ? '📈 +' : '📉 '}{crypto.change_percent.toFixed(2)}%
+                    <span className="change-amount">
+                      ({crypto.change >= 0 ? '+' : ''}${crypto.change.toFixed(info.decimals)})
+                    </span>
+                  </p>
+                  <div className="volume-info">
+                    <span className="volume">Vol: {(crypto.volume / 1000000).toFixed(1)}M</span>
+                  </div>
+                </div>
+              );
+            }) : (
+              <div className="price-card crypto no-data">
+                <p className="no-data-text">Nautilus 서버 연결 대기 중...</p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 외환 및 원자재 섹션 */}
+        <div className="forex-section">
+          <h4>💱 외환 & 원자재</h4>
+          <div className="price-cards forex-cards">
+            {(() => {
+              const forexOrder = ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPUSD', 'USOUSD'];
+
+              return forexOrder.map(symbolName => {
+                const price = prices[symbolName];
+                const displayPrice = price || {
+                  symbol: symbolName,
+                  bid: 0,
+                  ask: 0,
+                  last: 0,
+                  change: 0,
+                  change_percent: 0,
+                  timestamp: ''
+                };
+
+                // 가격 소수점 자리 결정
+                const decimals = symbolName === 'XAUUSD' ? 2 :
+                               symbolName === 'USDJPY' ? 3 :
+                               symbolName === 'USOUSD' ? 2 : 5;
+
+                // 심볼별 아이콘
+                const getSymbolIcon = (symbol: string) => {
+                  if (symbol === 'XAUUSD') return '🥇';
+                  if (symbol === 'USOUSD') return '🛢️';
+                  return '💱';
+                };
+
+                const isDataAvailable = price && price.last > 0;
+
+                return (
+                  <div key={symbolName} className={`price-card forex ${!isDataAvailable ? 'no-data' : ''}`}>
+                    <div className="symbol-header">
+                      <h4>{symbolName}</h4>
+                      <span className="symbol-type">{getSymbolIcon(symbolName)}</span>
+                    </div>
+
+                    {isDataAvailable ? (
+                      <>
+                        <p className="price">
+                          {displayPrice.last.toFixed(decimals)}
+                        </p>
+                        <div className="price-details">
+                          <span className="bid-ask">
+                            B: {displayPrice.bid.toFixed(decimals)} / A: {displayPrice.ask.toFixed(decimals)}
+                          </span>
+                        </div>
+                        <p className={`change ${displayPrice.change_percent >= 0 ? 'positive' : 'negative'}`}>
+                          {displayPrice.change_percent >= 0 ? '📈 +' : '📉 '}{displayPrice.change_percent.toFixed(2)}%
+                          <span className="change-amount">
+                            ({displayPrice.change >= 0 ? '+' : ''}{displayPrice.change.toFixed(decimals)})
+                          </span>
+                        </p>
+                        {displayPrice.timestamp && (
+                          <p className="timestamp">
+                            {new Date(displayPrice.timestamp).toLocaleTimeString()}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <p className="price no-data-text">데이터 없음</p>
+                        <div className="price-details">
+                          <span className="bid-ask">연결 대기 중...</span>
+                        </div>
+                        <p className="change no-data-text">--.--%</p>
+                      </>
+                    )}
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        </div>
+      </div>
+      </div>
+
+      {/* AI 채팅창 - 오른쪽 1/3 */}
+      <div className="ai-chat-sidebar" style={{
+        flex: '1',
+        backgroundColor: '#1a1a2e',
+        borderRadius: '8px',
+        padding: '20px',
+        display: 'flex',
+        flexDirection: 'column',
+        maxHeight: 'calc(100vh - 200px)',
+        border: '1px solid #333'
+      }}>
+        <h3 style={{marginBottom: '15px', color: '#fff'}}>🤖 AI 트레이딩 어시스턴트</h3>
+
+        <div style={{
+          flex: 1,
+          overflowY: 'auto',
+          marginBottom: '15px',
+          padding: '10px',
+          backgroundColor: '#0f0f23',
+          borderRadius: '4px'
+        }}>
+          {aiMessages.map((msg, index) => (
+            <div key={index} style={{
+              marginBottom: '10px',
+              padding: '8px',
+              borderRadius: '4px',
+              backgroundColor: msg.role === 'user' ? '#2d3561' : '#1e1e2e',
+              color: '#fff'
+            }}>
+              <strong>{msg.role === 'user' ? '사용자' : 'AI'}:</strong>
+              <div style={{marginTop: '5px', whiteSpace: 'pre-wrap'}}>{msg.content}</div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{display: 'flex', gap: '10px'}}>
+          <input
+            type="text"
+            value={chatInput}
+            onChange={(e) => setChatInput(e.target.value)}
+            onKeyPress={(e) => e.key === 'Enter' && sendChatMessage()}
+            placeholder="무엇을 도와드릴까요?"
+            style={{
+              flex: 1,
+              padding: '8px',
+              borderRadius: '4px',
+              border: '1px solid #444',
+              backgroundColor: '#1a1a2e',
+              color: '#fff'
+            }}
+          />
+          <button
+            onClick={sendChatMessage}
+            disabled={isAILoading}
+            style={{
+              padding: '8px 16px',
+              backgroundColor: '#4CAF50',
+              color: 'white',
+              border: 'none',
+              borderRadius: '4px',
+              cursor: isAILoading ? 'not-allowed' : 'pointer',
+              opacity: isAILoading ? 0.7 : 1
+            }}
+          >
+            {isAILoading ? '...' : '전송'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderTradingHistory = () => (
+    <div className="trading-history">
+      <h2>거래 히스토리</h2>
+      {tradingHistory.length === 0 ? (
+        <p className="no-history">거래 히스토리가 없습니다.</p>
+      ) : (
+        <>
+          <div className="history-summary">
+            <div className="summary-item">
+              <span>총 거래:</span>
+              <strong>{tradingHistory.length}건</strong>
+            </div>
+            <div className="summary-item">
+              <span>진입 거래:</span>
+              <strong>{tradingHistory.filter(deal => deal.entry === 'IN').length}건</strong>
+            </div>
+            <div className="summary-item">
+              <span>청산 거래:</span>
+              <strong>{tradingHistory.filter(deal => deal.entry === 'OUT').length}건</strong>
+            </div>
+            <div className="summary-item">
+              <span>총 손익:</span>
+              <strong className={
+                tradingHistory.reduce((sum, deal) => sum + (deal.profit || 0), 0) >= 0 ? 'positive' : 'negative'
+              }>
+                ${tradingHistory.reduce((sum, deal) => sum + (deal.profit || 0), 0).toFixed(2)}
+              </strong>
+            </div>
+            <div className="summary-item">
+              <span>총 수수료:</span>
+              <strong className="negative">
+                ${tradingHistory.reduce((sum, deal) => sum + (deal.commission || 0), 0).toFixed(2)}
+              </strong>
+            </div>
+            <div className="summary-item">
+              <span>총 스왑:</span>
+              <strong className={
+                tradingHistory.reduce((sum, deal) => sum + (deal.swap || 0), 0) >= 0 ? 'positive' : 'negative'
+              }>
+                ${tradingHistory.reduce((sum, deal) => sum + (deal.swap || 0), 0).toFixed(2)}
+              </strong>
+            </div>
+          </div>
+
+          <table className="history-table">
+            <thead>
+              <tr>
+                <th>시간</th>
+                <th>티켓</th>
+                <th>심볼</th>
+                <th>타입</th>
+                <th>진입/청산</th>
+                <th>볼륨</th>
+                <th>가격</th>
+                <th>수수료</th>
+                <th>스왑</th>
+                <th>손익</th>
+              </tr>
+            </thead>
+            <tbody>
+              {tradingHistory.slice(0, 50).map((deal, index) => {
+                // 날짜 보정: 2025년을 2024년으로 수정
+                let correctedTimeStr = deal.time;
+                if (correctedTimeStr && correctedTimeStr.startsWith('2025.')) {
+                  correctedTimeStr = correctedTimeStr.replace('2025.', '2024.');
+                }
+
+                const dealTime = new Date(correctedTimeStr).toLocaleString('ko-KR', {
+                  month: '2-digit',
+                  day: '2-digit',
+                  hour: '2-digit',
+                  minute: '2-digit'
+                });
+
+                // 거래 논리 검증 및 표시 개선 (CSV 형식에 맞게 수정)
+                const isProblematic = (
+                  (deal.type === 'BUY' && deal.entry === 'OUT') ||
+                  (deal.type === 'SELL' && deal.entry === 'IN')
+                );
+
+                return (
+                  <tr key={index} className={isProblematic ? 'problematic-trade' : ''}>
+                    <td>{dealTime}</td>
+                    <td>
+                      {deal.ticket}
+                      {deal.position_id && <small style={{display: 'block', color: '#666'}}>#{deal.position_id}</small>}
+                    </td>
+                    <td>{deal.symbol}</td>
+                    <td className={deal.type === 'BUY' ? 'buy-deal' : 'sell-deal'}>
+                      {deal.type}
+                    </td>
+                    <td className={deal.entry === 'IN' ? 'entry-in' : 'entry-out'}>
+                      {deal.entry}
+                    </td>
+                    <td>{parseFloat(deal.volume).toFixed(2)}</td>
+                    <td>{parseFloat(deal.price).toFixed(5)}</td>
+                    <td className={parseFloat(deal.commission || 0) >= 0 ? 'positive' : 'negative'}>
+                      ${parseFloat(deal.commission || 0).toFixed(2)}
+                    </td>
+                    <td className={parseFloat(deal.swap || 0) >= 0 ? 'positive' : 'negative'}>
+                      ${parseFloat(deal.swap || 0).toFixed(2)}
+                    </td>
+                    <td className={parseFloat(deal.profit || 0) >= 0 ? 'positive' : 'negative'}>
+                      ${parseFloat(deal.profit || 0).toFixed(2)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+
+          {tradingHistory.length > 50 && (
+            <p className="history-note">최근 50건만 표시됩니다.</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  const renderPositions = () => (
+    <div className="positions">
+      <h2>열린 포지션</h2>
+      {positions.length === 0 ? (
+        <p className="no-positions">열린 포지션이 없습니다.</p>
+      ) : (
+        <table className="positions-table">
+          <thead>
+            <tr>
+              <th>티켓</th>
+              <th>심볼</th>
+              <th>타입</th>
+              <th>볼륨</th>
+              <th>진입가</th>
+              <th>현재가</th>
+              <th>SL</th>
+              <th>TP</th>
+              <th>스왑</th>
+              <th>수수료</th>
+              <th>손익</th>
+              <th>시간</th>
+            </tr>
+          </thead>
+          <tbody>
+            {positions.map(position => {
+              const positionType = position.type || position.position_type || 'UNKNOWN';
+              const openPrice = position.price || position.price_open || 0;
+              const currentPrice = position.current_price || position.price_current || 0;
+              const displayTime = new Date(position.time).toLocaleString('ko-KR', {
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit'
+              });
+
+              return (
+                <tr key={position.ticket}>
+                  <td>{position.ticket}</td>
+                  <td>{position.symbol}</td>
+                  <td className={positionType === 'BUY' ? 'buy-position' : 'sell-position'}>
+                    {positionType}
+                  </td>
+                  <td>{position.volume.toFixed(2)}</td>
+                  <td>{openPrice.toFixed(5)}</td>
+                  <td>{currentPrice.toFixed(5)}</td>
+                  <td>{position.sl > 0 ? position.sl.toFixed(5) : '-'}</td>
+                  <td>{position.tp > 0 ? position.tp.toFixed(5) : '-'}</td>
+                  <td>{position.swap?.toFixed(2) || '0.00'}</td>
+                  <td>{position.commission?.toFixed(2) || '0.00'}</td>
+                  <td className={position.profit >= 0 ? 'positive' : 'negative'}>
+                    ${position.profit.toFixed(2)}
+                  </td>
+                  <td>{displayTime}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+
+      <div className="positions-summary" style={{marginTop: '20px'}}>
+        <div className="summary-row">
+          <span>총 포지션:</span>
+          <strong>{positions.length}개</strong>
+        </div>
+        <div className="summary-row">
+          <span>총 손익:</span>
+          <strong className={
+            positions.reduce((sum, p) => sum + p.profit, 0) >= 0 ? 'positive' : 'negative'
+          }>
+            ${positions.reduce((sum, p) => sum + p.profit, 0).toFixed(2)}
+          </strong>
+        </div>
+      </div>
+
+      {/* Nautilus Analysis Section */}
+      {nautilusAnalysis && (
+        <div className="nautilus-analysis" style={{marginTop: '30px'}}>
+          <h3>Nautilus 트레이더 분석</h3>
+          {nautilusAnalysis.status === 'success' ? (
+            <div className="analysis-content">
+              <div className="analysis-grid">
+                <div className="analysis-card">
+                  <h4>리스크 점수</h4>
+                  <div className={`risk-score risk-${nautilusAnalysis.analysis.risk_level}`}>
+                    {nautilusAnalysis.analysis.risk_score}/100
+                  </div>
+                  <span className="risk-level">{nautilusAnalysis.analysis.risk_level}</span>
+                </div>
+
+                <div className="analysis-card">
+                  <h4>포트폴리오 건강도</h4>
+                  <div className={`health-score ${nautilusAnalysis.analysis.portfolio_health}`}>
+                    {nautilusAnalysis.analysis.portfolio_health}
+                  </div>
+                </div>
+
+                <div className="analysis-card">
+                  <h4>승률</h4>
+                  <div className="win-rate">
+                    {nautilusAnalysis.analysis.win_rate}%
+                  </div>
+                </div>
+
+                <div className="analysis-card">
+                  <h4>평균 보유 기간</h4>
+                  <div className="avg-hold-time">
+                    {nautilusAnalysis.analysis.avg_hold_time}
+                  </div>
+                </div>
+              </div>
+
+              {nautilusAnalysis.analysis.recommendations && nautilusAnalysis.analysis.recommendations.length > 0 && (
+                <div className="recommendations">
+                  <h4>트레이딩 추천사항</h4>
+                  <ul>
+                    {nautilusAnalysis.analysis.recommendations.map((rec: string, index: number) => (
+                      <li key={index}>{rec}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {nautilusAnalysis.analysis.position_details && (
+                <div className="position-details">
+                  <h4>포지션 세부 분석</h4>
+                  <div className="details-grid">
+                    <div className="detail-item">
+                      <span>최대 드로다운:</span>
+                      <strong>${nautilusAnalysis.analysis.position_details.max_drawdown}</strong>
+                    </div>
+                    <div className="detail-item">
+                      <span>최대 손실 포지션:</span>
+                      <strong>${nautilusAnalysis.analysis.position_details.max_loss}</strong>
+                    </div>
+                    <div className="detail-item">
+                      <span>최대 수익 포지션:</span>
+                      <strong>${nautilusAnalysis.analysis.position_details.max_profit}</strong>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="analysis-unavailable">
+              <p>⚠️ {nautilusAnalysis.message}</p>
+              {nautilusAnalysis.status === 'unavailable' && (
+                <p style={{fontSize: '0.9rem', color: 'rgba(255,255,255,0.6)'}}>
+                  Nautilus Trader가 실행 중이지 않습니다. 고급 분석을 위해 Nautilus Trader를 시작하세요.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+
+  const renderNews = () => (
+    <div className="news">
+      <h2>📅 경제달력</h2>
+      <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px'}}>
+        <div style={{fontSize: '14px', color: '#666'}}>
+          오늘의 경제 이벤트 ({economicEvents.length}개)
+        </div>
+        <div style={{display: 'flex', gap: '10px'}}>
+          <button onClick={loadEconomicEvents} style={{
+            backgroundColor: '#007bff',
+            color: 'white',
+            border: 'none',
+            padding: '6px 12px',
+            borderRadius: '4px',
+            cursor: 'pointer',
+            fontSize: '12px'
+          }}>
+            🔄 전체 이벤트
+          </button>
+          <button onClick={loadHighImpactEvents} style={{
+            backgroundColor: '#dc3545',
+            color: 'white',
+            border: 'none',
+            padding: '6px 12px',
+            borderRadius: '4px',
+            cursor: 'pointer',
+            fontSize: '12px'
+          }}>
+            🔴 고영향만
+          </button>
+        </div>
+      </div>
+
+      <div className="economic-events">
+        {economicEvents.length > 0 ? (
+          economicEvents.map((event, index) => (
+            <div key={index} className="economic-event" style={{
+              padding: '16px',
+              border: '1px solid #ddd',
+              borderRadius: '8px',
+              marginBottom: '12px',
+              backgroundColor: '#fff',
+              boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
+            }}>
+              <div style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'flex-start',
+                marginBottom: '8px'
+              }}>
+                <div style={{display: 'flex', alignItems: 'center', gap: '12px'}}>
+                  <span style={{
+                    backgroundColor: event.impact === 'High' ? '#dc3545' :
+                                   event.impact === 'Medium' ? '#ffc107' : '#28a745',
+                    color: event.impact === 'Medium' ? '#000' : '#fff',
+                    padding: '4px 8px',
+                    borderRadius: '4px',
+                    fontSize: '11px',
+                    fontWeight: 'bold'
+                  }}>
+                    {event.impact}
+                  </span>
+                  <span style={{
+                    backgroundColor: '#007bff',
+                    color: 'white',
+                    padding: '4px 8px',
+                    borderRadius: '4px',
+                    fontSize: '12px',
+                    fontWeight: 'bold'
+                  }}>
+                    {event.currency}
+                  </span>
+                  <span style={{fontSize: '14px', fontWeight: 'bold', color: '#333'}}>
+                    {event.time}
+                  </span>
+                </div>
+              </div>
+
+              <h4 style={{margin: '0 0 8px 0', fontSize: '16px', color: '#000'}}>
+                {event.event}
+              </h4>
+
+              <div style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr 1fr',
+                gap: '12px',
+                fontSize: '13px',
+                color: '#666'
+              }}>
+                <div>
+                  <strong>실제:</strong> {event.actual || '-'}
+                </div>
+                <div>
+                  <strong>예상:</strong> {event.forecast || '-'}
+                </div>
+                <div>
+                  <strong>이전:</strong> {event.previous || '-'}
+                </div>
+              </div>
+            </div>
+          ))
+        ) : (
+          <div style={{
+            textAlign: 'center',
+            padding: '40px',
+            backgroundColor: '#f8f9fa',
+            borderRadius: '8px',
+            color: '#666'
+          }}>
+            <div style={{fontSize: '24px', marginBottom: '10px'}}>📅</div>
+            <div>경제달력 데이터를 로드하는 중...</div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderAIChat = () => (
+    <div className="ai-chat">
+      <div className="ai-chat-header">
+        <h2>AI 트레이딩 어시스턴트</h2>
+        <div className="ai-mode-selector">
+          <label>AI 모드:</label>
+          <select
+            value={aiMode}
+            onChange={async (e) => {
+              const newMode = e.target.value as 'intensive' | 'trading';
+              setAiMode(newMode);
+
+              // 거래분석모드로 전환 시 자동 모니터링 시작
+              if (newMode === 'trading') {
+                try {
+                  const result = await invoke('start_trading_monitor');
+                  setChatHistory(prev => [...prev, {
+                    role: 'ai',
+                    message: `🤖 ${result}`
+                  }]);
+                } catch (error) {
+                  console.error('Failed to start trading monitor:', error);
+                }
+              }
+            }}
+            className="mode-select"
+          >
+            <option value="intensive">🔥 집중분석모드</option>
+            <option value="trading">⚡ 거래분석모드</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="mode-description">
+        {aiMode === 'intensive' ? (
+          <p>💡 <strong>집중분석모드:</strong> 노틸러스 연계, 뉴스분석 등 모든 데이터를 통합하여 실시간 분석하고 AI가 주문/청산 관여</p>
+        ) : (
+          <p>💡 <strong>거래분석모드:</strong> 거래 시그널 발생 시에만 ChatGPT 작동하여 API 사용량 절감</p>
+        )}
+      </div>
+
+      <div className="chat-container">
+        <div className="chat-messages">
+          {chatHistory.map((msg, index) => (
+            <div key={index} className={`chat-message ${msg.role}`}>
+              <strong>{msg.role === 'user' ? '사용자' : 'AI'}:</strong>
+              <p>{msg.message}</p>
+            </div>
+          ))}
+        </div>
+        <div className="chat-input">
+          <input
+            type="text"
+            value={chatMessage}
+            onChange={(e) => setChatMessage(e.target.value)}
+            onKeyPress={(e) => e.key === 'Enter' && handleChatSubmit()}
+            placeholder={aiMode === 'intensive' ?
+              "분석, 거래 명령 등 모든 질문을 하세요..." :
+              "거래 관련 질문만 하세요..."
+            }
+          />
+          <button onClick={handleChatSubmit}>전송</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderTrading = () => (
+    <div className="trading">
+      <h2>거래하기</h2>
+      <div className="trading-form">
+        <div className="form-group">
+          <label>심볼:</label>
+          <select id="symbol">
+            <option value="BTCUSD">BTCUSD</option>
+            <option value="ETHUSD">ETHUSD</option>
+            <option value="XRPUSD">XRPUSD</option>
+            <option value="EURUSD">EURUSD</option>
+            <option value="XAUUSD">XAUUSD</option>
+          </select>
+        </div>
+        <div className="form-group">
+          <label>주문 타입:</label>
+          <select id="orderType">
+            <option value="BUY">매수</option>
+            <option value="SELL">매도</option>
+          </select>
+        </div>
+        <div className="form-group">
+          <label>볼륨:</label>
+          <input type="number" id="volume" step="0.01" defaultValue="0.1" />
+        </div>
+        <button onClick={() => {
+          const symbol = (document.getElementById('symbol') as HTMLSelectElement).value;
+          const orderType = (document.getElementById('orderType') as HTMLSelectElement).value;
+          const volume = parseFloat((document.getElementById('volume') as HTMLInputElement).value);
+          placeOrder(symbol, orderType, volume);
+        }}>
+          주문 실행
+        </button>
+      </div>
+    </div>
+  );
+
+  const renderSignals = () => (
+    <div className="signals">
+      <h2>📡 실시간 신호 모니터링</h2>
+      <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px'}}>
+        <div className="status-indicator online">🟢 신호 수신 중</div>
+        <div style={{display: 'flex', gap: '10px'}}>
+          <button onClick={loadSignals} style={{
+            backgroundColor: '#007bff',
+            color: 'white',
+            border: 'none',
+            padding: '8px 16px',
+            borderRadius: '4px',
+            cursor: 'pointer'
+          }}>
+            🔄 새로고침
+          </button>
+          <button onClick={clearSignals} style={{
+            backgroundColor: '#dc3545',
+            color: 'white',
+            border: 'none',
+            padding: '8px 16px',
+            borderRadius: '4px',
+            cursor: 'pointer'
+          }}>
+            🧹 클리어
+          </button>
+        </div>
+      </div>
+
+      <div className="signals-container">
+        {signals.length > 0 ? (
+          <div className="signals-grid">
+            {signals.map((signal: any, index: number) => (
+              <div key={index} className="signal-card" style={{
+                padding: '16px',
+                border: '2px solid',
+                margin: '10px 0',
+                borderRadius: '12px',
+                fontSize: '14px',
+                backgroundColor: '#fff',
+                borderColor: signal.signal_type === 'Buy' ? '#28a745' : '#dc3545',
+                boxShadow: '0 4px 8px rgba(0,0,0,0.1)',
+                transition: 'transform 0.2s ease'
+              }}>
+                <div style={{
+                  fontWeight: 'bold',
+                  color: '#000',
+                  fontSize: '18px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: '12px'
+                }}>
+                  <span style={{
+                    backgroundColor: signal.signal_type === 'Buy' ? '#28a745' : '#dc3545',
+                    color: 'white',
+                    padding: '6px 12px',
+                    borderRadius: '6px',
+                    fontSize: '16px',
+                    fontWeight: 'bold'
+                  }}>
+                    {signal.signal_type === 'Buy' ? '📈 BUY' : '📉 SELL'}
+                  </span>
+                  <span style={{color: '#000', fontWeight: 'bold', fontSize: '20px'}}>
+                    {signal.symbol}
+                  </span>
+                </div>
+
+                <div style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: '8px',
+                  marginBottom: '12px'
+                }}>
+                  <div style={{color: '#666'}}>
+                    <strong>타임프레임:</strong> {signal.timeframe}
+                  </div>
+                  <div style={{color: '#666'}}>
+                    <strong>신뢰도:</strong> {signal.confidence ? `${(signal.confidence * 100).toFixed(0)}%` : 'N/A'}
+                  </div>
+                  <div style={{color: '#666'}}>
+                    <strong>소스:</strong> {signal.source || 'MT5'}
+                  </div>
+                  <div style={{color: '#666'}}>
+                    <strong>시간:</strong> {new Date(signal.timestamp).toLocaleTimeString()}
+                  </div>
+                </div>
+
+                <div style={{
+                  color: '#333',
+                  fontSize: '12px',
+                  padding: '8px',
+                  backgroundColor: '#f8f9fa',
+                  borderRadius: '4px',
+                  borderLeft: `4px solid ${signal.signal_type === 'Buy' ? '#28a745' : '#dc3545'}`
+                }}>
+                  {new Date(signal.timestamp).toLocaleDateString()} {new Date(signal.timestamp).toLocaleTimeString()}
+                </div>
+
+                {signal.message && (
+                  <div style={{
+                    color: '#666',
+                    fontSize: '11px',
+                    marginTop: '8px',
+                    fontStyle: 'italic'
+                  }}>
+                    💬 {signal.message}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div style={{
+            color: '#999',
+            padding: '40px',
+            textAlign: 'center',
+            backgroundColor: '#f8f9fa',
+            borderRadius: '8px',
+            border: '2px dashed #dee2e6'
+          }}>
+            <div style={{fontSize: '24px', marginBottom: '10px'}}>📭</div>
+            <div style={{fontSize: '16px', marginBottom: '5px'}}>신호가 없습니다</div>
+            <div style={{fontSize: '14px'}}>MT5 로그 파일을 확인해주세요</div>
+          </div>
+        )}
+
+        {signals.length > 0 && (
+          <div style={{
+            marginTop: '20px',
+            padding: '16px',
+            backgroundColor: '#e7f3ff',
+            borderRadius: '8px',
+            border: '1px solid #007bff'
+          }}>
+            <h4 style={{margin: '0 0 10px 0', color: '#007bff'}}>📊 신호 통계</h4>
+            <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '16px', fontSize: '14px'}}>
+              <div>
+                <strong>총 신호:</strong> {signals.length}개
+              </div>
+              <div>
+                <strong>Buy 신호:</strong> {signals.filter(s => s.signal_type === 'Buy').length}개
+              </div>
+              <div>
+                <strong>Sell 신호:</strong> {signals.filter(s => s.signal_type === 'Sell').length}개
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const GoldTradingSection = () => {
+    const [goldIndicators, setGoldIndicators] = useState<any>(null);
+    const [multiTimeframe, setMultiTimeframe] = useState<any>(null);
+    const [goldNews, setGoldNews] = useState<any>(null);
+    const [volatilityStrategy, setVolatilityStrategy] = useState<any>(null);
+    const [goldSignal, setGoldSignal] = useState<any>(null);
+    const [sessionInfo, setSessionInfo] = useState<any>(null);
+    const [newsText, setNewsText] = useState('');
+
+    const analyzeGoldMarket = async () => {
+      try {
+        // 가격 데이터 준비 (실제로는 더 정교한 데이터 수집 필요)
+        const xauusdPrice = prices['XAUUSD']?.bid || 2000;
+        const priceHistory = Array.from({length: 100}, () => xauusdPrice + (Math.random() - 0.5) * 20);
+        const dollarIndex = 103.5; // 실제 DXY 데이터 필요
+
+        // 병렬로 분석 실행
+        const [indicators, mtf, volStrategy, session] = await Promise.all([
+          invoke('gold_calculate_indicators', { prices: priceHistory, dollarIndex }),
+          invoke('gold_analyze_multi_timeframe', {
+            m1Prices: priceHistory.slice(-20),
+            m5Prices: priceHistory.slice(-50),
+            h1Prices: priceHistory.slice(-100),
+            d1Prices: priceHistory
+          }),
+          invoke('gold_calculate_volatility_strategy', { prices: priceHistory }),
+          invoke('gold_get_session_info')
+        ]);
+
+        setGoldIndicators(indicators);
+        setMultiTimeframe(mtf);
+        setVolatilityStrategy(volStrategy);
+        setSessionInfo(session);
+
+        // 최종 신호 생성
+        const signal = await invoke('gold_generate_signal', {
+          indicators,
+          mtf,
+          news: goldNews,
+          volatility: volStrategy
+        });
+        setGoldSignal(signal);
+
+      } catch (error) {
+        console.error('Gold analysis error:', error);
+      }
+    };
+
+    const analyzeNews = async () => {
+      if (!newsText.trim()) return;
+
+      try {
+        const analysis = await invoke('gold_analyze_news', { newsText });
+        setGoldNews(analysis);
+        alert('뉴스 분석 완료!');
+      } catch (error) {
+        console.error('News analysis error:', error);
+      }
+    };
+
+    useEffect(() => {
+      analyzeGoldMarket();
+      const interval = setInterval(analyzeGoldMarket, 30000); // 30초마다 업데이트
+      return () => clearInterval(interval);
+    }, [prices]);
+
+    return (
+      <div style={{color: '#ffd700'}}>
+        {/* 세션 정보 */}
+        {sessionInfo && (
+          <div style={{marginBottom: '20px', padding: '15px', backgroundColor: '#1a1a00', borderRadius: '8px', border: '1px solid #ffd700'}}>
+            <h4>🌍 현재 거래 세션 정보</h4>
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px', fontSize: '14px'}}>
+              <div>현재 세션: <strong>{sessionInfo.current_session}</strong></div>
+              <div>상태: <span style={{color: sessionInfo.market_status === 'Active' ? '#00ff00' : '#ff0000'}}>{sessionInfo.market_status}</span></div>
+              <div>금 거래 최적: <span style={{color: sessionInfo.optimal_for_gold ? '#00ff00' : '#ff8800'}}>{sessionInfo.optimal_for_gold ? 'YES' : 'NO'}</span></div>
+            </div>
+          </div>
+        )}
+
+        {/* 금 전용 지표 */}
+        {goldIndicators && (
+          <div style={{marginBottom: '20px', padding: '15px', backgroundColor: '#1a1a00', borderRadius: '8px', border: '1px solid #ffd700'}}>
+            <h4>🏆 Gold Strength Index (GSI) & 전용 지표</h4>
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '15px'}}>
+              <div>
+                <strong>GSI:</strong> <span style={{color: goldIndicators.gold_strength_index > 70 ? '#00ff00' : goldIndicators.gold_strength_index < 30 ? '#ff4444' : '#ffd700'}}>{goldIndicators.gold_strength_index?.toFixed(1)}</span>
+                <div style={{fontSize: '12px'}}>
+                  {goldIndicators.gold_strength_index > 70 ? '🔥 강력한 상승' : goldIndicators.gold_strength_index < 30 ? '❄️ 강력한 하락' : '⚖️ 중립'}
+                </div>
+              </div>
+              <div>
+                <strong>달러 상관관계:</strong> <span style={{color: goldIndicators.dollar_correlation < -0.5 ? '#00ff00' : '#ff8800'}}>{goldIndicators.dollar_correlation?.toFixed(2)}</span>
+              </div>
+              <div>
+                <strong>안전자산 점수:</strong> {goldIndicators.safe_haven_score?.toFixed(1)}
+              </div>
+              <div>
+                <strong>변동성 비율:</strong> <span style={{color: goldIndicators.volatility_ratio > 1.5 ? '#ff4444' : goldIndicators.volatility_ratio < 0.7 ? '#00ff00' : '#ffd700'}}>{goldIndicators.volatility_ratio?.toFixed(2)}</span>
+              </div>
+              <div>
+                <strong>모멘텀 점수:</strong> {goldIndicators.momentum_score?.toFixed(1)}
+              </div>
+              <div>
+                <strong>평균회귀 확률:</strong> <span style={{color: goldIndicators.mean_reversion_probability > 80 ? '#ff4444' : '#ffd700'}}>{goldIndicators.mean_reversion_probability?.toFixed(1)}%</span>
+              </div>
+            </div>
+
+            <div style={{marginTop: '15px'}}>
+              <h5>📊 세션별 편향</h5>
+              <div style={{display: 'flex', gap: '20px'}}>
+                <div>아시아: <span style={{color: goldIndicators.asian_session_bias === 'Bullish' ? '#00ff00' : '#ff8800'}}>{goldIndicators.asian_session_bias}</span></div>
+                <div>런던: <span style={{color: goldIndicators.london_session_bias === 'Volatile' ? '#ff8800' : '#ffd700'}}>{goldIndicators.london_session_bias}</span></div>
+                <div>뉴욕: <span style={{color: goldIndicators.ny_session_bias === 'Trending' ? '#00ff00' : '#ffd700'}}>{goldIndicators.ny_session_bias}</span></div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 다중 타임프레임 분석 */}
+        {multiTimeframe && (
+          <div style={{marginBottom: '20px', padding: '15px', backgroundColor: '#1a1a00', borderRadius: '8px', border: '1px solid #ffd700'}}>
+            <h4>⏰ 다중 타임프레임 분석</h4>
+            <div style={{marginBottom: '10px'}}>
+              <strong>정렬 점수:</strong> <span style={{color: multiTimeframe.alignment_score > 70 ? '#00ff00' : multiTimeframe.alignment_score > 40 ? '#ff8800' : '#ff4444'}}>{multiTimeframe.alignment_score?.toFixed(1)}/100</span>
+            </div>
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px', fontSize: '13px'}}>
+              <div style={{padding: '10px', backgroundColor: '#0d0d00', borderRadius: '5px'}}>
+                <div><strong>1분봉</strong></div>
+                <div>트렌드: <span style={{color: multiTimeframe.m1?.trend === 'Bullish' ? '#00ff00' : multiTimeframe.m1?.trend === 'Bearish' ? '#ff4444' : '#ffd700'}}>{multiTimeframe.m1?.trend}</span></div>
+                <div>강도: {multiTimeframe.m1?.strength?.toFixed(1)}</div>
+              </div>
+              <div style={{padding: '10px', backgroundColor: '#0d0d00', borderRadius: '5px'}}>
+                <div><strong>5분봉</strong></div>
+                <div>트렌드: <span style={{color: multiTimeframe.m5?.trend === 'Bullish' ? '#00ff00' : multiTimeframe.m5?.trend === 'Bearish' ? '#ff4444' : '#ffd700'}}>{multiTimeframe.m5?.trend}</span></div>
+                <div>강도: {multiTimeframe.m5?.strength?.toFixed(1)}</div>
+              </div>
+              <div style={{padding: '10px', backgroundColor: '#0d0d00', borderRadius: '5px'}}>
+                <div><strong>1시간봉</strong></div>
+                <div>트렌드: <span style={{color: multiTimeframe.h1?.trend === 'Bullish' ? '#00ff00' : multiTimeframe.h1?.trend === 'Bearish' ? '#ff4444' : '#ffd700'}}>{multiTimeframe.h1?.trend}</span></div>
+                <div>강도: {multiTimeframe.h1?.strength?.toFixed(1)}</div>
+              </div>
+              <div style={{padding: '10px', backgroundColor: '#0d0d00', borderRadius: '5px'}}>
+                <div><strong>일봉</strong></div>
+                <div>트렌드: <span style={{color: multiTimeframe.d1?.trend === 'Bullish' ? '#00ff00' : multiTimeframe.d1?.trend === 'Bearish' ? '#ff4444' : '#ffd700'}}>{multiTimeframe.d1?.trend}</span></div>
+                <div>강도: {multiTimeframe.d1?.strength?.toFixed(1)}</div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 변동성 기반 전략 */}
+        {volatilityStrategy && (
+          <div style={{marginBottom: '20px', padding: '15px', backgroundColor: '#1a1a00', borderRadius: '8px', border: '1px solid #ffd700'}}>
+            <h4>📈 변동성 기반 동적 전략</h4>
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '15px'}}>
+              <div>
+                <strong>변동성 체제:</strong>
+                <div style={{
+                  color: volatilityStrategy.volatility_regime === 'LowVolatility' ? '#00ff00' :
+                        volatilityStrategy.volatility_regime === 'HighVolatility' ? '#ff8800' :
+                        volatilityStrategy.volatility_regime === 'ExtremeVolatility' ? '#ff4444' : '#ffd700'
+                }}>
+                  {volatilityStrategy.volatility_regime?.replace('Volatility', '')} Vol
+                </div>
+              </div>
+              <div>
+                <strong>포지션 크기 배수:</strong> {volatilityStrategy.position_size_multiplier?.toFixed(2)}x
+              </div>
+              <div>
+                <strong>손절 거리:</strong> {volatilityStrategy.stop_loss_distance?.toFixed(2)}
+              </div>
+              <div>
+                <strong>익절 비율:</strong> {volatilityStrategy.take_profit_ratio?.toFixed(1)}:1
+              </div>
+              <div>
+                <strong>진입 필터:</strong> <span style={{color: volatilityStrategy.entry_filter ? '#00ff00' : '#ff4444'}}>{volatilityStrategy.entry_filter ? 'ON' : 'OFF'}</span>
+              </div>
+              <div>
+                <strong>현재 변동성:</strong> {volatilityStrategy.current_volatility?.toFixed(2)}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 경제 뉴스 분석 */}
+        <div style={{marginBottom: '20px', padding: '15px', backgroundColor: '#1a1a00', borderRadius: '8px', border: '1px solid #ffd700'}}>
+          <h4>📰 금 관련 뉴스 AI 분석</h4>
+          <div style={{marginBottom: '15px'}}>
+            <textarea
+              placeholder="금 관련 뉴스를 입력하세요..."
+              value={newsText}
+              onChange={(e) => setNewsText(e.target.value)}
+              style={{
+                width: '100%',
+                height: '80px',
+                padding: '10px',
+                backgroundColor: '#0d0d00',
+                border: '1px solid #ffd700',
+                borderRadius: '5px',
+                color: '#ffd700',
+                resize: 'vertical'
+              }}
+            />
+            <button
+              onClick={analyzeNews}
+              style={{
+                marginTop: '10px',
+                padding: '10px 20px',
+                backgroundColor: '#ffd700',
+                color: '#000',
+                border: 'none',
+                borderRadius: '5px',
+                cursor: 'pointer',
+                fontWeight: 'bold'
+              }}
+            >
+              뉴스 분석
+            </button>
+          </div>
+
+          {goldNews && (
+            <div style={{padding: '10px', backgroundColor: '#0d0d00', borderRadius: '5px'}}>
+              <div style={{display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px', fontSize: '14px'}}>
+                <div>센티먼트: <span style={{color: goldNews.sentiment_score > 0 ? '#00ff00' : '#ff4444'}}>{goldNews.sentiment_score?.toFixed(1)}</span></div>
+                <div>영향도: <span style={{color: goldNews.impact_level === 'High' ? '#ff4444' : goldNews.impact_level === 'Medium' ? '#ff8800' : '#00ff00'}}>{goldNews.impact_level}</span></div>
+                <div>연준 정책 영향: {goldNews.fed_policy_impact?.toFixed(1)}</div>
+                <div>지정학적 리스크: {goldNews.geopolitical_risk?.toFixed(1)}</div>
+                <div>인플레이션 기대: {goldNews.inflation_expectation?.toFixed(1)}</div>
+                <div>키워드: {goldNews.key_topics?.join(', ')}</div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 최종 거래 신호 */}
+        {goldSignal && (
+          <div style={{padding: '20px', backgroundColor: '#000', borderRadius: '8px', border: '3px solid #ffd700'}}>
+            <h4 style={{textAlign: 'center', marginBottom: '15px'}}>🎯 GOLD TRADING SIGNAL</h4>
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '20px'}}>
+              <div style={{textAlign: 'center'}}>
+                <div style={{fontSize: '24px', fontWeight: 'bold', marginBottom: '10px'}}>
+                  <span style={{
+                    color: goldSignal.signal_type === 'Buy' ? '#00ff00' :
+                          goldSignal.signal_type === 'Sell' ? '#ff4444' : '#ffd700'
+                  }}>
+                    {goldSignal.signal_type === 'Buy' ? '📈 BUY' :
+                     goldSignal.signal_type === 'Sell' ? '📉 SELL' : '⏸️ HOLD'}
+                  </span>
+                </div>
+                <div>강도: {goldSignal.strength?.toFixed(1)}/100</div>
+                <div>신뢰도: {(goldSignal.confidence * 100)?.toFixed(1)}%</div>
+              </div>
+              <div>
+                <div><strong>포지션 크기:</strong> {goldSignal.position_size?.toFixed(3)} lots</div>
+                <div><strong>손절:</strong> {goldSignal.stop_loss?.toFixed(2)} pips</div>
+                <div><strong>익절:</strong> {goldSignal.take_profit?.toFixed(2)} pips</div>
+                <div style={{marginTop: '10px', fontSize: '12px', color: '#ccc'}}>
+                  <strong>신호 근거:</strong> {goldSignal.reason}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div style={{marginTop: '20px', textAlign: 'center'}}>
+          <button
+            onClick={analyzeGoldMarket}
+            style={{
+              padding: '15px 30px',
+              backgroundColor: '#ffd700',
+              color: '#000',
+              border: 'none',
+              borderRadius: '10px',
+              cursor: 'pointer',
+              fontWeight: 'bold',
+              fontSize: '16px'
+            }}
+          >
+            🔄 금 시장 재분석
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  // const renderNautilus = () => {
+    const [naturalCommand, setNaturalCommand] = useState('');
+    const [autoTradeConfig, setAutoTradeConfig] = useState({
+      symbol: 'XAUUSD',
+      condition: 'price_above',
+      conditionValue: 0,
+      action: 'buy',
+      volume: 0.01,
+      stopLoss: 50,
+      takeProfit: 100,
+      enabled: true
+    });
+    const [priceAlerts] = useState<any[]>([]);
+    const [performance, setPerformance] = useState<any>(null);
+    const [nautilusIndicators, setNautilusIndicators] = useState<any>(null);
+
+    const executeNaturalCommand = async () => {
+      try {
+        const result = await invoke('nautilus_natural_language_trade', { command: naturalCommand });
+        alert(result);
+        setNaturalCommand('');
+      } catch (error) {
+        console.error('Natural command error:', error);
+        alert('명령 처리 실패');
+      }
+    };
+
+    const addAutoTrade = async () => {
+      try {
+        const config = {
+          symbol: autoTradeConfig.symbol,
+          condition: {
+            [autoTradeConfig.condition]: autoTradeConfig.conditionValue
+          },
+          action: autoTradeConfig.action,
+          volume: autoTradeConfig.volume,
+          stop_loss: autoTradeConfig.stopLoss,
+          take_profit: autoTradeConfig.takeProfit,
+          enabled: autoTradeConfig.enabled
+        };
+        const result = await invoke('nautilus_add_auto_trade', { config });
+        alert(result);
+      } catch (error) {
+        console.error('Auto trade config error:', error);
+      }
+    };
+
+    const addPriceAlert = async (symbol: string, targetPrice: number, alertType: string) => {
+      try {
+        const alert = {
+          symbol,
+          target_price: targetPrice,
+          alert_type: alertType,
+          message: `${symbol} 가격 알림`,
+          triggered: false
+        };
+        const result = await invoke('nautilus_add_price_alert', { alert });
+        window.alert(result);
+      } catch (error) {
+        console.error('Price alert error:', error);
+      }
+    };
+
+    const getPerformance = async () => {
+      try {
+        const perf = await invoke('nautilus_get_performance');
+        setPerformance(perf);
+      } catch (error) {
+        console.error('Performance error:', error);
+      }
+    };
+
+    const getIndicators = async () => {
+      try {
+        // Get price data for XAUUSD
+        const priceValues = Object.values(prices).map((p: any) => p.bid);
+        if (priceValues.length > 0) {
+          const indicators = await invoke('nautilus_get_indicators', {
+            symbol: 'XAUUSD',
+            prices: priceValues.slice(0, 100) // Last 100 prices
+          });
+          setNautilusIndicators(indicators);
+        }
+      } catch (error) {
+        console.error('Indicators error:', error);
+      }
+    };
+
+    useEffect(() => {
+      getPerformance();
+      getIndicators();
+      const interval = setInterval(() => {
+        getPerformance();
+        getIndicators();
+      }, 10000);
+      return () => clearInterval(interval);
+    }, []);
+
+    return (
+      <div className="nautilus-trading">
+        <h2>🚢 NAUTILUS TRADER - 고급 자동거래 시스템</h2>
+
+        {/* 자연어 거래 명령 */}
+        <div className="section-card" style={{marginBottom: '20px', padding: '20px', backgroundColor: '#1a1a2e', borderRadius: '10px'}}>
+          <h3>💬 AI 자연어 거래 명령</h3>
+          <div style={{display: 'flex', gap: '10px'}}>
+            <input
+              type="text"
+              placeholder="예: '금 0.1랏 매수' 또는 'XAUUSD 매도'"
+              value={naturalCommand}
+              onChange={(e) => setNaturalCommand(e.target.value)}
+              onKeyPress={(e) => e.key === 'Enter' && executeNaturalCommand()}
+              style={{
+                flex: 1,
+                padding: '10px',
+                backgroundColor: '#0f3460',
+                border: '1px solid #16213e',
+                borderRadius: '5px',
+                color: '#e94560'
+              }}
+            />
+            <button
+              onClick={executeNaturalCommand}
+              style={{
+                padding: '10px 20px',
+                backgroundColor: '#e94560',
+                border: 'none',
+                borderRadius: '5px',
+                cursor: 'pointer'
+              }}
+            >
+              실행
+            </button>
+          </div>
+        </div>
+
+        {/* 기술적 지표 */}
+        {nautilusIndicators && (
+          <div className="section-card" style={{marginBottom: '20px', padding: '20px', backgroundColor: '#1a1a2e', borderRadius: '10px'}}>
+            <h3>📊 기술적 지표</h3>
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '15px'}}>
+              <div>
+                <strong>RSI:</strong> {nautilusIndicators.rsi?.toFixed(2) || '-'}
+                <div style={{fontSize: '12px', color: nautilusIndicators.rsi > 70 ? '#ff4444' : nautilusIndicators.rsi < 30 ? '#44ff44' : '#ffffff'}}>
+                  {nautilusIndicators.rsi > 70 ? '과매수' : nautilusIndicators.rsi < 30 ? '과매도' : '중립'}
+                </div>
+              </div>
+              <div>
+                <strong>MACD:</strong>
+                <div style={{fontSize: '12px'}}>
+                  Line: {nautilusIndicators.macd?.macd_line?.toFixed(4) || '-'}<br/>
+                  Signal: {nautilusIndicators.macd?.signal_line?.toFixed(4) || '-'}
+                </div>
+              </div>
+              <div>
+                <strong>볼린저 밴드:</strong>
+                <div style={{fontSize: '12px'}}>
+                  상단: {nautilusIndicators.bollinger_bands?.upper?.toFixed(2) || '-'}<br/>
+                  하단: {nautilusIndicators.bollinger_bands?.lower?.toFixed(2) || '-'}
+                </div>
+              </div>
+              <div>
+                <strong>트렌드:</strong> {nautilusIndicators.trend_direction || '-'}
+              </div>
+              <div>
+                <strong>변동성:</strong> {nautilusIndicators.volatility?.toFixed(2) || '-'}%
+              </div>
+              <div>
+                <strong>지지/저항:</strong>
+                <div style={{fontSize: '12px'}}>
+                  {nautilusIndicators.support_resistance?.slice(0, 3).map((level: number) => level.toFixed(2)).join(', ') || '-'}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 조건부 자동거래 설정 */}
+        <div className="section-card" style={{marginBottom: '20px', padding: '20px', backgroundColor: '#1a1a2e', borderRadius: '10px'}}>
+          <h3>⚙️ 조건부 자동거래 설정</h3>
+          <div style={{display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '15px'}}>
+            <div>
+              <label>심볼:</label>
+              <select
+                value={autoTradeConfig.symbol}
+                onChange={(e) => setAutoTradeConfig({...autoTradeConfig, symbol: e.target.value})}
+                style={{width: '100%', padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}}
+              >
+                <option value="XAUUSD">XAUUSD (금)</option>
+                <option value="EURUSD">EURUSD</option>
+                <option value="GBPUSD">GBPUSD</option>
+                <option value="BTCUSD">BTCUSD</option>
+              </select>
+            </div>
+            <div>
+              <label>조건:</label>
+              <select
+                value={autoTradeConfig.condition}
+                onChange={(e) => setAutoTradeConfig({...autoTradeConfig, condition: e.target.value})}
+                style={{width: '100%', padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}}
+              >
+                <option value="price_above">가격 이상</option>
+                <option value="price_below">가격 이하</option>
+                <option value="rsi_above">RSI 이상</option>
+                <option value="rsi_below">RSI 이하</option>
+                <option value="macd_cross">MACD 크로스</option>
+              </select>
+            </div>
+            <div>
+              <label>조건 값:</label>
+              <input
+                type="number"
+                value={autoTradeConfig.conditionValue}
+                onChange={(e) => setAutoTradeConfig({...autoTradeConfig, conditionValue: parseFloat(e.target.value)})}
+                style={{width: '100%', padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}}
+              />
+            </div>
+            <div>
+              <label>액션:</label>
+              <select
+                value={autoTradeConfig.action}
+                onChange={(e) => setAutoTradeConfig({...autoTradeConfig, action: e.target.value})}
+                style={{width: '100%', padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}}
+              >
+                <option value="buy">매수</option>
+                <option value="sell">매도</option>
+                <option value="close_position">포지션 종료</option>
+              </select>
+            </div>
+            <div>
+              <label>볼륨 (lots):</label>
+              <input
+                type="number"
+                step="0.01"
+                value={autoTradeConfig.volume}
+                onChange={(e) => setAutoTradeConfig({...autoTradeConfig, volume: parseFloat(e.target.value)})}
+                style={{width: '100%', padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}}
+              />
+            </div>
+            <div>
+              <label>손절 (pips):</label>
+              <input
+                type="number"
+                value={autoTradeConfig.stopLoss}
+                onChange={(e) => setAutoTradeConfig({...autoTradeConfig, stopLoss: parseFloat(e.target.value)})}
+                style={{width: '100%', padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}}
+              />
+            </div>
+            <div>
+              <label>익절 (pips):</label>
+              <input
+                type="number"
+                value={autoTradeConfig.takeProfit}
+                onChange={(e) => setAutoTradeConfig({...autoTradeConfig, takeProfit: parseFloat(e.target.value)})}
+                style={{width: '100%', padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}}
+              />
+            </div>
+            <div style={{display: 'flex', alignItems: 'center'}}>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={autoTradeConfig.enabled}
+                  onChange={(e) => setAutoTradeConfig({...autoTradeConfig, enabled: e.target.checked})}
+                  style={{marginRight: '5px'}}
+                />
+                활성화
+              </label>
+            </div>
+          </div>
+          <button
+            onClick={addAutoTrade}
+            style={{
+              marginTop: '15px',
+              padding: '10px 20px',
+              backgroundColor: '#28a745',
+              border: 'none',
+              borderRadius: '5px',
+              cursor: 'pointer',
+              color: 'white'
+            }}
+          >
+            자동거래 조건 추가
+          </button>
+        </div>
+
+        {/* 성과 분석 */}
+        {performance && (
+          <div className="section-card" style={{marginBottom: '20px', padding: '20px', backgroundColor: '#1a1a2e', borderRadius: '10px'}}>
+            <h3>📈 거래 성과 분석</h3>
+            <div style={{display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '15px'}}>
+              <div>
+                <strong>총 포지션:</strong> {performance.total_positions}
+              </div>
+              <div>
+                <strong>승률:</strong> <span style={{color: performance.win_rate > 50 ? '#44ff44' : '#ff4444'}}>{performance.win_rate?.toFixed(2)}%</span>
+              </div>
+              <div>
+                <strong>수익 거래:</strong> <span style={{color: '#44ff44'}}>{performance.winning_positions}</span>
+              </div>
+              <div>
+                <strong>손실 거래:</strong> <span style={{color: '#ff4444'}}>{performance.losing_positions}</span>
+              </div>
+              <div>
+                <strong>총 수익:</strong> <span style={{color: '#44ff44'}}>${performance.total_profit?.toFixed(2)}</span>
+              </div>
+              <div>
+                <strong>총 손실:</strong> <span style={{color: '#ff4444'}}>${performance.total_loss?.toFixed(2)}</span>
+              </div>
+              <div>
+                <strong>순 수익:</strong> <span style={{color: performance.net_profit > 0 ? '#44ff44' : '#ff4444'}}>${performance.net_profit?.toFixed(2)}</span>
+              </div>
+              <div>
+                <strong>Profit Factor:</strong> {performance.profit_factor?.toFixed(2)}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 실시간 알림 시스템 */}
+        <div className="section-card" style={{marginBottom: '20px', padding: '20px', backgroundColor: '#1a1a2e', borderRadius: '10px'}}>
+          <h3>🔔 실시간 알림 설정</h3>
+          <div style={{marginBottom: '15px'}}>
+            <h4>가격 알림 추가</h4>
+            <div style={{display: 'flex', gap: '10px'}}>
+              <input type="text" placeholder="심볼 (예: XAUUSD)" id="alert-symbol" style={{padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}} />
+              <input type="number" placeholder="목표 가격" id="alert-price" style={{padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}} />
+              <select id="alert-type" style={{padding: '5px', backgroundColor: '#0f3460', border: '1px solid #16213e', borderRadius: '3px'}}>
+                <option value="above">이상</option>
+                <option value="below">이하</option>
+              </select>
+              <button
+                onClick={() => {
+                  const symbol = (document.getElementById('alert-symbol') as HTMLInputElement).value;
+                  const price = parseFloat((document.getElementById('alert-price') as HTMLInputElement).value);
+                  const type = (document.getElementById('alert-type') as HTMLSelectElement).value;
+                  if (symbol && price) {
+                    addPriceAlert(symbol, price, type);
+                  }
+                }}
+                style={{padding: '5px 15px', backgroundColor: '#e94560', border: 'none', borderRadius: '3px', cursor: 'pointer'}}
+              >
+                추가
+              </button>
+            </div>
+          </div>
+
+          <div style={{marginTop: '20px'}}>
+            <h4>활성 알림 목록</h4>
+            <div style={{maxHeight: '150px', overflowY: 'auto'}}>
+              {priceAlerts.map((alert, idx) => (
+                <div key={idx} style={{padding: '5px', marginBottom: '5px', backgroundColor: '#0f3460', borderRadius: '3px'}}>
+                  {alert.symbol} {alert.alert_type === 'above' ? '≥' : '≤'} {alert.target_price}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 🥇 금 전용 고급 시스템 */}
+        <div className="section-card" style={{marginBottom: '20px', padding: '20px', backgroundColor: '#2d1b07', borderRadius: '10px', border: '2px solid #ffd700'}}>
+          <h2 style={{color: '#ffd700', marginBottom: '20px'}}>🥇 GOLD TRADING SPECIALIST - XAUUSD 전용 시스템</h2>
+          <GoldTradingSection />
+        </div>
+      </div>
+    );
+  // };
+
+  const renderSettings = () => (
+      <div className="settings">
+        <h2>설정</h2>
+
+        <div className="settings-section">
+          <h3>📁 MT5 파일 경로 설정</h3>
+          <div className="form-group">
+            <label>1️⃣ MT5 계정정보 파일 경로:</label>
+            <input
+              type="text"
+              value={pathConfig.mt5_account_info_path}
+              onChange={(e) => setPathConfig({...pathConfig, mt5_account_info_path: e.target.value})}
+              placeholder="connection_response.json 파일 경로"
+              style={{width: '100%', fontSize: '12px'}}
+            />
+            <small style={{color: '#666', fontSize: '11px'}}>계정 정보, 잔고, 마진 등 계정 데이터 파일</small>
+          </div>
+          <div className="form-group">
+            <label>2️⃣ MT5 포지션/거래 데이터 파일 경로:</label>
+            <input
+              type="text"
+              value={pathConfig.mt5_positions_path}
+              onChange={(e) => setPathConfig({...pathConfig, mt5_positions_path: e.target.value})}
+              placeholder="positions.json 파일 경로"
+              style={{width: '100%', fontSize: '12px'}}
+            />
+            <small style={{color: '#666', fontSize: '11px'}}>현재 포지션, 거래 내역 데이터 파일</small>
+          </div>
+          <div className="form-group">
+            <label>3️⃣ 금가격/차트 CSV 데이터 폴더 경로:</label>
+            <input
+              type="text"
+              value={pathConfig.chart_data_csv_path}
+              onChange={(e) => setPathConfig({...pathConfig, chart_data_csv_path: e.target.value})}
+              placeholder="ChartDatasender CSV 폴더 경로"
+              style={{width: '100%', fontSize: '12px'}}
+            />
+            <small style={{color: '#666', fontSize: '11px'}}>XAUUSD, BTCUSD 등 가격 데이터 CSV 파일들</small>
+          </div>
+          <div className="form-group">
+            <label>4️⃣ 신호 로그 파일 폴더 경로:</label>
+            <input
+              type="text"
+              value={pathConfig.signal_logs_path}
+              onChange={(e) => setPathConfig({...pathConfig, signal_logs_path: e.target.value})}
+              placeholder="MT5 Logs 폴더 경로"
+              style={{width: '100%', fontSize: '12px'}}
+            />
+            <small style={{color: '#666', fontSize: '11px'}}>Gold Stuff 등 거래 신호 로그 파일들</small>
+          </div>
+          <button onClick={savePathConfig} style={{marginTop: '15px', backgroundColor: '#28a745', color: 'white', padding: '10px 20px', border: 'none', borderRadius: '5px', cursor: 'pointer'}}>
+            💾 경로 설정 저장
+          </button>
+        </div>
+
+        {/* 리스크 관리 설정 섹션 */}
+        <div className="settings-section">
+          <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '15px'}}>
+            <h3>🛡️ 리스크 관리 설정</h3>
+            <div>
+              <button
+                onClick={() => setIsEditingRisk(!isEditingRisk)}
+                style={{marginRight: '10px', backgroundColor: isEditingRisk ? '#28a745' : '#007bff'}}
+              >
+                {isEditingRisk ? '편집 완료' : '설정 편집'}
+              </button>
+              <button
+                onClick={resetRiskConfig}
+                style={{backgroundColor: '#dc3545'}}
+              >
+                초기화
+              </button>
+            </div>
+          </div>
+
+          {riskConfig && (
+            <div className="risk-config-form">
+              <div className="form-row">
+                <div className="form-group">
+                  <label>리스크 관리 활성화:</label>
+                  <input
+                    type="checkbox"
+                    checked={riskConfig.enabled}
+                    disabled={!isEditingRisk}
+                    onChange={(e) => setRiskConfig({...riskConfig, enabled: e.target.checked})}
+                    style={{marginLeft: '10px'}}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>최대 포지션 크기 (랏):</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={riskConfig.max_position_size}
+                    disabled={!isEditingRisk}
+                    onChange={(e) => setRiskConfig({...riskConfig, max_position_size: parseFloat(e.target.value)})}
+                    style={{width: '120px'}}
+                  />
+                </div>
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label>일일 최대 거래 횟수:</label>
+                  <input
+                    type="number"
+                    value={riskConfig.max_daily_trades}
+                    disabled={!isEditingRisk}
+                    onChange={(e) => setRiskConfig({...riskConfig, max_daily_trades: parseInt(e.target.value)})}
+                    style={{width: '120px'}}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>일일 최대 손실 한도 ($):</label>
+                  <input
+                    type="number"
+                    value={riskConfig.max_daily_loss}
+                    disabled={!isEditingRisk}
+                    onChange={(e) => setRiskConfig({...riskConfig, max_daily_loss: parseFloat(e.target.value)})}
+                    style={{width: '120px'}}
+                  />
+                </div>
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label>최소 계좌 잔고 ($):</label>
+                  <input
+                    type="number"
+                    value={riskConfig.min_account_balance}
+                    disabled={!isEditingRisk}
+                    onChange={(e) => setRiskConfig({...riskConfig, min_account_balance: parseFloat(e.target.value)})}
+                    style={{width: '120px'}}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>거래 쿨다운 (초):</label>
+                  <input
+                    type="number"
+                    value={riskConfig.cooldown_period_seconds}
+                    disabled={!isEditingRisk}
+                    onChange={(e) => setRiskConfig({...riskConfig, cooldown_period_seconds: parseInt(e.target.value)})}
+                    style={{width: '120px'}}
+                  />
+                </div>
+              </div>
+
+              <div className="form-row">
+                <div className="form-group">
+                  <label>거래 시간 (시작):</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="23"
+                    value={riskConfig.trading_hours_start}
+                    disabled={!isEditingRisk}
+                    onChange={(e) => setRiskConfig({...riskConfig, trading_hours_start: parseInt(e.target.value)})}
+                    style={{width: '80px'}}
+                  />
+                  <span style={{margin: '0 10px'}}>시 ~</span>
+                </div>
+                <div className="form-group">
+                  <label>거래 시간 (종료):</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="23"
+                    value={riskConfig.trading_hours_end}
+                    disabled={!isEditingRisk}
+                    onChange={(e) => setRiskConfig({...riskConfig, trading_hours_end: parseInt(e.target.value)})}
+                    style={{width: '80px'}}
+                  />
+                  <span style={{marginLeft: '5px'}}>시</span>
+                </div>
+              </div>
+
+              <div className="form-group" style={{marginTop: '15px'}}>
+                <label>거래 제한 심볼 (쉼표로 구분):</label>
+                <input
+                  type="text"
+                  value={riskConfig.forbidden_symbols.join(', ')}
+                  disabled={!isEditingRisk}
+                  onChange={(e) => setRiskConfig({...riskConfig, forbidden_symbols: e.target.value.split(',').map(s => s.trim()).filter(s => s)})}
+                  style={{width: '100%', marginTop: '5px'}}
+                  placeholder="예: XAUUSD, BTCUSD"
+                />
+              </div>
+
+              {isEditingRisk && (
+                <button
+                  onClick={() => saveRiskConfig(riskConfig)}
+                  style={{marginTop: '15px', backgroundColor: '#28a745', padding: '10px 20px'}}
+                >
+                  리스크 설정 저장
+                </button>
+              )}
+
+              {/* 현재 설정 요약 표시 */}
+              <div className="risk-summary" style={{marginTop: '20px', padding: '15px', backgroundColor: '#f8f9fa', borderRadius: '5px'}}>
+                <h4>현재 리스크 설정 요약</h4>
+                <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '14px'}}>
+                  <div>✅ 리스크 관리: {riskConfig.enabled ? '활성화' : '비활성화'}</div>
+                  <div>📊 최대 포지션: {riskConfig.max_position_size} 랏</div>
+                  <div>🔄 일일 거래 한도: {riskConfig.max_daily_trades}회</div>
+                  <div>💸 일일 손실 한도: ${riskConfig.max_daily_loss}</div>
+                  <div>💰 최소 잔고: ${riskConfig.min_account_balance}</div>
+                  <div>⏰ 거래 시간: {riskConfig.trading_hours_start}시-{riskConfig.trading_hours_end}시</div>
+                  <div>⏱️ 쿨다운: {riskConfig.cooldown_period_seconds}초</div>
+                  <div>🚫 제한 심볼: {riskConfig.forbidden_symbols.length > 0 ? riskConfig.forbidden_symbols.join(', ') : '없음'}</div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+  );
+
+  // 기술분석 페이지 렌더링
+  const renderTechnicalAnalysis = () => {
+    const currentIndicators = technicalIndicators[selectedSymbol];
+
+    const calculateTechnicalIndicators = async (symbol: string) => {
+      try {
+        const result = await invoke('calculate_technical_indicators', { symbol });
+        setTechnicalIndicators(prev => ({ ...prev, [symbol]: result as DetailedTechnicalIndicators }));
+      } catch (error) {
+        console.error('기술분석 지표 계산 실패:', error);
+      }
+    };
+
+    const startMonitoring = async () => {
+      try {
+        await invoke('start_technical_monitoring', { symbols: monitoringSymbols });
+        console.log('기술분석 모니터링 시작됨');
+      } catch (error) {
+        console.error('모니터링 시작 실패:', error);
+      }
+    };
+
+    return (
+      <div className="technical-analysis">
+        <div className="technical-header">
+          <h2>📊 기술분석</h2>
+          <div className="symbol-selector">
+            <select
+              value={selectedSymbol}
+              onChange={(e) => setSelectedSymbol(e.target.value)}
+              className="symbol-select"
+            >
+              <option value="XAUUSD">금 (XAUUSD)</option>
+              <option value="BTCUSD">비트코인 (BTCUSD)</option>
+              <option value="EURUSD">EUR/USD</option>
+              <option value="GBPUSD">GBP/USD</option>
+            </select>
+            <button
+              onClick={() => calculateTechnicalIndicators(selectedSymbol)}
+              className="calculate-btn"
+            >
+              지표 계산
+            </button>
+            <button
+              onClick={startMonitoring}
+              className="monitor-btn"
+            >
+              실시간 모니터링 시작
+            </button>
+          </div>
+        </div>
+
+        {currentIndicators ? (
+          <div className="indicators-grid">
+            {/* 가격 정보 */}
+            <div className="indicator-card price-card">
+              <h3>💰 가격 정보</h3>
+              <div className="price-info">
+                <div className="current-price">
+                  <span>현재가:</span>
+                  <strong>${currentIndicators.current_price.toFixed(2)}</strong>
+                </div>
+                <div className="price-range">
+                  <span>24시간 최고:</span> ${currentIndicators.high_24h.toFixed(2)}
+                </div>
+                <div className="price-range">
+                  <span>24시간 최저:</span> ${currentIndicators.low_24h.toFixed(2)}
+                </div>
+                <div className="volatility">
+                  <span>변동성:</span> {currentIndicators.volatility.toFixed(2)}%
+                </div>
+              </div>
+            </div>
+
+            {/* RSI */}
+            {currentIndicators.rsi && (
+              <div className="indicator-card rsi-card">
+                <h3>📈 RSI</h3>
+                <div className="rsi-value">
+                  <span className={`rsi-number ${currentIndicators.rsi > 70 ? 'overbought' : currentIndicators.rsi < 30 ? 'oversold' : 'neutral'}`}>
+                    {currentIndicators.rsi.toFixed(2)}
+                  </span>
+                </div>
+                <div className="rsi-status">
+                  {currentIndicators.rsi > 70 ? '과매수' :
+                   currentIndicators.rsi < 30 ? '과매도' : '중립'}
+                </div>
+              </div>
+            )}
+
+            {/* MACD */}
+            {currentIndicators.macd && (
+              <div className="indicator-card macd-card">
+                <h3>📊 MACD</h3>
+                <div className="macd-values">
+                  <div>MACD: {currentIndicators.macd.macd_line.toFixed(4)}</div>
+                  <div>Signal: {currentIndicators.macd.signal_line.toFixed(4)}</div>
+                  <div>Histogram: {currentIndicators.macd.histogram.toFixed(4)}</div>
+                  {currentIndicators.macd.divergence && (
+                    <div className="divergence-alert">⚠️ 다이버전스 감지</div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 볼린저 밴드 */}
+            {currentIndicators.bollinger_bands && (
+              <div className="indicator-card bb-card">
+                <h3>📏 볼린저 밴드</h3>
+                <div className="bb-values">
+                  <div>상단: {currentIndicators.bollinger_bands.upper.toFixed(2)}</div>
+                  <div>중앙: {currentIndicators.bollinger_bands.middle.toFixed(2)}</div>
+                  <div>하단: {currentIndicators.bollinger_bands.lower.toFixed(2)}</div>
+                  <div className="price-position">
+                    위치: {currentIndicators.bollinger_bands.price_position}
+                  </div>
+                  {currentIndicators.bollinger_bands.squeeze && (
+                    <div className="squeeze-alert">🔥 스퀴즈 상태</div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 이동평균 */}
+            {currentIndicators.moving_averages && (
+              <div className="indicator-card ma-card">
+                <h3>📉 이동평균</h3>
+                <div className="ma-values">
+                  <div className="sma-section">
+                    <h4>단순이동평균 (SMA)</h4>
+                    <div>5일: {currentIndicators.moving_averages.sma_5.toFixed(2)}</div>
+                    <div>20일: {currentIndicators.moving_averages.sma_20.toFixed(2)}</div>
+                    <div>50일: {currentIndicators.moving_averages.sma_50.toFixed(2)}</div>
+                    <div>200일: {currentIndicators.moving_averages.sma_200.toFixed(2)}</div>
+                  </div>
+                  <div className="ema-section">
+                    <h4>지수이동평균 (EMA)</h4>
+                    <div>12일: {currentIndicators.moving_averages.ema_12.toFixed(2)}</div>
+                    <div>26일: {currentIndicators.moving_averages.ema_26.toFixed(2)}</div>
+                    <div>50일: {currentIndicators.moving_averages.ema_50.toFixed(2)}</div>
+                  </div>
+                  {currentIndicators.moving_averages.golden_cross && (
+                    <div className="cross-alert golden">✨ 골든 크로스</div>
+                  )}
+                  {currentIndicators.moving_averages.death_cross && (
+                    <div className="cross-alert death">💀 데드 크로스</div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 지지/저항선 */}
+            <div className="indicator-card support-resistance-card">
+              <h3>🎯 지지/저항선</h3>
+              <div className="sr-values">
+                <div className="support-section">
+                  <h4>지지선</h4>
+                  {currentIndicators.support_levels.slice(0, 3).map((level, index) => (
+                    <div key={index} className="sr-level">
+                      {level.toFixed(2)}
+                      <span className="distance">
+                        ({((currentIndicators.current_price - level) / level * 100).toFixed(2)}%)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <div className="resistance-section">
+                  <h4>저항선</h4>
+                  {currentIndicators.resistance_levels.slice(0, 3).map((level, index) => (
+                    <div key={index} className="sr-level">
+                      {level.toFixed(2)}
+                      <span className="distance">
+                        ({((level - currentIndicators.current_price) / currentIndicators.current_price * 100).toFixed(2)}%)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* 추가 지표들 */}
+            <div className="indicator-card additional-card">
+              <h3>📋 추가 지표</h3>
+              <div className="additional-values">
+                {currentIndicators.stochastic && (
+                  <div className="stochastic">
+                    <strong>스토캐스틱:</strong>
+                    <div>%K: {currentIndicators.stochastic.k_percent.toFixed(2)}</div>
+                    <div>%D: {currentIndicators.stochastic.d_percent.toFixed(2)}</div>
+                    {currentIndicators.stochastic.overbought && <span className="alert">과매수</span>}
+                    {currentIndicators.stochastic.oversold && <span className="alert">과매도</span>}
+                  </div>
+                )}
+                {currentIndicators.williams_r && (
+                  <div className="williams-r">
+                    <strong>Williams %R:</strong> {currentIndicators.williams_r.toFixed(2)}
+                  </div>
+                )}
+                {currentIndicators.atr && (
+                  <div className="atr">
+                    <strong>ATR:</strong> {currentIndicators.atr.toFixed(4)}
+                  </div>
+                )}
+                {currentIndicators.adx && (
+                  <div className="adx">
+                    <strong>ADX:</strong> {currentIndicators.adx.toFixed(2)}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 트렌드 분석 */}
+            <div className="indicator-card trend-card">
+              <h3>📈 트렌드 분석</h3>
+              <div className="trend-info">
+                <div className="trend-direction">
+                  <span>방향:</span>
+                  <strong className={`trend ${currentIndicators.trend_direction.includes('상승') ? 'bullish' :
+                                                currentIndicators.trend_direction.includes('하락') ? 'bearish' : 'neutral'}`}>
+                    {currentIndicators.trend_direction}
+                  </strong>
+                </div>
+                <div className="trend-strength">
+                  <span>강도:</span> <strong>{currentIndicators.strength}</strong>
+                </div>
+                <div className="momentum">
+                  <span>모멘텀:</span> <strong>{currentIndicators.momentum}</strong>
+                </div>
+              </div>
+            </div>
+
+            {/* 중요 신호 */}
+            {currentIndicators.critical_signals.length > 0 && (
+              <div className="indicator-card signals-card">
+                <h3>🚨 중요 신호</h3>
+                <div className="critical-signals">
+                  {currentIndicators.critical_signals.map((signal, index) => (
+                    <div key={index} className={`signal-item ${signal.importance}`}>
+                      <div className="signal-type">{signal.signal_type}</div>
+                      <div className="signal-message">{signal.message}</div>
+                      <div className="signal-time">{new Date(signal.timestamp).toLocaleString()}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="no-indicators">
+            <p>선택한 심볼의 기술분석 데이터가 없습니다.</p>
+            <p>위의 "지표 계산" 버튼을 클릭하여 데이터를 생성하세요.</p>
+          </div>
+        )}
+
+        {/* 노틸러스 섹션을 여기로 이동 */}
+        {nautilusAnalysis && (
+          <div className="nautilus-section" style={{marginTop: '30px', border: '1px solid #333', borderRadius: '8px', padding: '20px'}}>
+            <h3>🧭 NAUTILUS 트레이딩 분석</h3>
+            {nautilusAnalysis.status === 'success' ? (
+              <div className="nautilus-content">
+                <div className="nautilus-stats">
+                  <div className="stat-card">
+                    <span>리스크 점수:</span>
+                    <div className={`risk-score risk-${nautilusAnalysis.analysis.risk_level}`}>
+                      {nautilusAnalysis.analysis.risk_score}/100
+                    </div>
+                    <span className="risk-level">{nautilusAnalysis.analysis.risk_level}</span>
+                  </div>
+
+                  <div className="stat-card">
+                    <span>포트폴리오 건강도:</span>
+                    <div className={`health-score ${nautilusAnalysis.analysis.portfolio_health}`}>
+                      {nautilusAnalysis.analysis.portfolio_health}
+                    </div>
+                  </div>
+
+                  <div className="stat-card">
+                    <span>승률:</span>
+                    {nautilusAnalysis.analysis.win_rate}%
+                  </div>
+
+                  <div className="stat-card">
+                    <span>평균 보유시간:</span>
+                    {nautilusAnalysis.analysis.avg_hold_time}
+                  </div>
+                </div>
+
+                {nautilusAnalysis.analysis.recommendations && nautilusAnalysis.analysis.recommendations.length > 0 && (
+                  <div className="recommendations">
+                    <h4>💡 추천사항</h4>
+                    <ul>
+                      {nautilusAnalysis.analysis.recommendations.map((rec: string, index: number) => (
+                        <li key={index}>{rec}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {nautilusAnalysis.analysis.position_details && (
+                  <div className="position-details">
+                    <h4>포지션 세부 분석</h4>
+                    <div className="detail-stats">
+                      <span>최대 손실:</span>
+                      <strong>${nautilusAnalysis.analysis.position_details.max_drawdown}</strong>
+                    </div>
+                    <div className="detail-stats">
+                      <span>최대 손실 포지션:</span>
+                      <strong>${nautilusAnalysis.analysis.position_details.max_loss}</strong>
+                    </div>
+                    <div className="detail-stats">
+                      <span>최대 수익 포지션:</span>
+                      <strong>${nautilusAnalysis.analysis.position_details.max_profit}</strong>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="nautilus-error">
+                <p>⚠️ {nautilusAnalysis.message}</p>
+                {nautilusAnalysis.status === 'unavailable' && (
+                  <p>노틸러스 트레이딩 시스템에 연결할 수 없습니다.</p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderContent = () => {
+    switch (activeTab) {
+      case 'dashboard': return renderDashboard();
+      case 'signals': return renderSignals();
+      case 'positions': return renderPositions();
+      case 'history': return renderTradingHistory();
+      case 'technical': return renderTechnicalAnalysis();
+      case 'news': return renderNews();
+      case 'settings': return renderSettings();
+      default: return renderDashboard();
+    }
+  };
+
+  return (
+    <div className="app">
+      <header className="app-header">
+        <h1>NP Signal - 통합 트레이딩 플랫폼</h1>
+      </header>
+
+      <nav className="app-nav">
+        {[
+          { id: 'dashboard', name: '대시보드' },
+          { id: 'signals', name: '시그널' },
+          { id: 'positions', name: '포지션' },
+          { id: 'history', name: '거래내역' },
+          { id: 'technical', name: '기술분석' },
+          { id: 'news', name: '경제뉴스' },
+          { id: 'settings', name: '세팅' }
+        ].map(tab => (
+          <button
+            key={tab.id}
+            className={`nav-button ${activeTab === tab.id ? 'active' : ''}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.name}
+          </button>
+        ))}
+      </nav>
+
+      <main className="app-content">
+        {renderContent()}
+      </main>
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,13 @@
+{
+  "max_position_size": 1.0,
+  "max_daily_trades": 9,
+  "max_daily_loss": 1000.0,
+  "min_account_balance": 1000.0,
+  "trading_hours_start": 3,
+  "trading_hours_end": 22,
+  "cooldown_period_seconds": 60,
+  "forbidden_symbols": [
+    "XAUUSD"
+  ],
+  "enabled": true
+}

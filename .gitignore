@@ -1,0 +1,88 @@
+# Dependencies
+node_modules/
+.next/
+
+# Environment variables
+.env
+.env.local
+
+# Build outputs
+dist/
+build/
+target/
+
+# Tauri build outputs
+src-tauri/target/
+*.deb
+*.dmg
+*.app
+*.AppImage
+
+# Logs
+logs/
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+
+# Temporary files
+*.tmp
+*.temp
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Executables
+*.exe
+*.msi
+
+# Large data files
+*.tar.gz
+*.zip
+mcp_server/
+backend-files.tar.gz
+
+# MetaTrader files
+*.ex5
+*.mqh
+
+# Claude local settings
+.claude/
+
+# Archived legacy files
+archived_files/
+
+# Package lock files (can be regenerated)
+package-lock.json
+
+# Cleanup plans (temporary files)
+TAURI_CLEANUP_PLAN.md
+FINAL_TECH_STACK.md
+
+# Legacy files and directories
+*-api.js
+*-server.js
+*-backend*.js
+vultr-*.js
+check-*.js
+fix-*.js
+test-*.js
+admin-*.js
+user-*.js
+restore-*.js
+execute-*.js
+save-*.js
+*-patch.js
+temp_*.js
+next.config.js
+tailwind.config.js
+pages/
+port-config.md
+build-issues-todo.md
+tauri.md
